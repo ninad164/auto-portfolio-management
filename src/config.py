@@ -44,12 +44,14 @@ class PathConfig:
     project_root: Path
     raw_data_dir: Path
     processed_data_dir: Path
+    universe_snapshots_dir: Path
     outputs_dir: Path
     reports_dir: Path
     tests_dir: Path
     universe_file: Path
     fundamentals_file: Path
     prices_file: Path
+    dataset_metadata_file: Path
 
     @classmethod
     def from_project_root(cls, project_root: Path) -> "PathConfig":
@@ -59,12 +61,14 @@ class PathConfig:
             project_root=project_root,
             raw_data_dir=data_dir / "raw",
             processed_data_dir=processed_dir,
+            universe_snapshots_dir=data_dir / "universe_snapshots",
             outputs_dir=project_root / "outputs",
             reports_dir=project_root / "reports",
             tests_dir=project_root / "tests",
             universe_file=processed_dir / "universe.csv",
             fundamentals_file=processed_dir / "fundamentals_pti.csv",
             prices_file=processed_dir / "prices.csv",
+            dataset_metadata_file=processed_dir / "dataset_metadata.json",
         )
 
 
@@ -77,9 +81,12 @@ class BacktestConfig:
     universe_symbols: Optional[List[str]] = None
     benchmark_symbols: Optional[Dict[str, str]] = None
     output_name: Optional[str] = None
+    output_dir: Optional[str] = None
     download_prices: bool = True
     refresh_cache: bool = False
     prices_file: Optional[str] = None
+    report_as_research: bool = False
+    use_fundamentals: bool = True
 
 
 DEFAULT_REPORT_COLUMNS = [

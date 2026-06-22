@@ -7,6 +7,7 @@ import numpy as np
 import pandas as pd
 
 from .config import PathConfig
+from .dataset_metadata import create_dataset_metadata, write_dataset_metadata
 
 
 DEMO_SYMBOLS = [
@@ -136,6 +137,22 @@ def write_demo_dataset(project_root: Path, start_date: str, end_date: str) -> No
     make_demo_universe().to_csv(paths.universe_file, index=False)
     make_demo_fundamentals().to_csv(paths.fundamentals_file, index=False)
     make_demo_prices(start_date=start_date, end_date=end_date).to_csv(paths.prices_file, index=False)
+    write_dataset_metadata(
+        paths.dataset_metadata_file,
+        create_dataset_metadata(
+            dataset_type="synthetic",
+            price_source="src.demo_data",
+            universe_source="src.demo_data",
+            fundamentals_source="src.demo_data",
+            universe_mode="synthetic",
+            universe_snapshot_count=0,
+            universe_snapshot_frequency="synthetic",
+            survivorship_bias_status="unknown",
+            universe_start_date=start_date,
+            universe_end_date=end_date,
+            notes=["Synthetic demo data is only for pipeline validation and must not be used for performance conclusions."],
+        ),
+    )
 
 
 def parse_args() -> argparse.Namespace:

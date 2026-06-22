@@ -10,12 +10,13 @@ import pandas as pd
 
 from .config import BacktestConfig, PathConfig, StrategyConfig
 from .data_loader import build_symbol_list, ensure_directories, load_fundamentals, load_price_frame, load_universe
+from .dataset_metadata import ensure_research_dataset, load_dataset_metadata
 from .features import build_rebalance_snapshot, pivot_price_table, prepare_rebalance_dates
 from .metrics import compute_drawdown, summarize_performance
 from .plots import plot_drawdown, plot_equity_curve, plot_monthly_returns, plot_sector_allocation
 from .portfolio import Position, execute_rebalance, select_target_portfolio
 from .scoring import apply_composite_score
-from .validation import validate_backtest_inputs
+from .validation import build_validation_summary, validate_backtest_inputs
 
 
 def simulate_benchmark(
@@ -46,6 +47,10 @@ def simulate_benchmark(
 
 
 def build_output_directory(paths: PathConfig, config: BacktestConfig) -> Path:
+    if config.output_dir:
+        output_dir = Path(config.output_dir)
+        output_dir.mkdir(parents=True, exist_ok=True)
+        return output_dir
     output_name = config.output_name or (
         f"backtest_{pd.Timestamp(config.start_date).date()}_{pd.Timestamp(config.end_date).date()}_"
         f"{int(config.initial_capital)}_{int(config.monthly_contribution)}"
@@ -62,10 +67,12 @@ def create_markdown_report(
     summary: Dict[str, float],
     benchmark_summaries: Dict[str, Dict[str, float]],
     warnings_list: List[str],
+    dataset_type: str,
+    report_label: str,
 ) -> Path:
     report_path = output_dir / "report.md"
     lines = [
-        "# Indian Equity Portfolio Backtest Report",
+        f"# Indian Equity Portfolio {report_label} Report",
         "",
         "## Backtest Configuration",
         "",
@@ -75,6 +82,8 @@ def create_markdown_report(
         f"- Monthly contribution: INR {backtest_config.monthly_contribution:,.0f}",
         f"- Transaction cost rate: {strategy_config.transaction_cost_rate:.2%}",
         f"- Rebalance target count: {strategy_config.rebalance_target_count}",
+        f"- Dataset type: {dataset_type}",
+        f"- Result label: {report_label}",
         "",
         "## Strategy Summary",
         "",
@@ -138,6 +147,12 @@ def run_backtest(
 
     universe = load_universe(path_config.universe_file)
     fundamentals = load_fundamentals(path_config.fundamentals_file)
+    dataset_metadata = load_dataset_metadata(path_config.dataset_metadata_file, universe["symbol"].astype(str).tolist())
+    ensure_research_dataset(dataset_metadata, backtest_config.report_as_research)
+    if dataset_metadata.universe_mode == "current_snapshot_only":
+        warnings_list.append(
+            "Universe mode is current_snapshot_only. Results remain exposed to survivorship bias and must not be described as survivorship-bias-reduced."
+        )
 
     benchmark_symbols = backtest_config.benchmark_symbols or strategy_config.benchmark_symbols
     symbols = build_symbol_list(universe, benchmark_symbols, backtest_config.universe_symbols)
@@ -161,6 +176,33 @@ def run_backtest(
             benchmark_symbols=benchmark_symbols,
         )
     )
+    validation_summary = build_validation_summary(
+        universe=universe,
+        prices=prices,
+        benchmark_symbols=benchmark_symbols,
+        start_date=backtest_config.start_date,
+        end_date=backtest_config.end_date,
+    )
+    if validation_summary["ticker_coverage"]["coverage_pct"] < 95:
+        warnings_list.append(
+            f"Ticker coverage is only {validation_summary['ticker_coverage']['coverage_pct']:.2f}% of the requested universe."
+        )
+    if validation_summary["missing_data_percentage"] > 5:
+        warnings_list.append(
+            f"Missing adjusted-close coverage across active symbol-days is {validation_summary['missing_data_percentage']:.2f}%."
+        )
+    if validation_summary["rebalance_day_open_availability_pct"] < 95:
+        warnings_list.append(
+            "Rebalance-day open availability is below 95%, so execution coverage may be incomplete."
+        )
+    coverage_rows = pd.DataFrame(validation_summary.get("eligible_ticker_count_by_rebalance_month", []))
+    if not coverage_rows.empty:
+        if (coverage_rows["eligible_ticker_count"] < 100).any():
+            first_low = coverage_rows.loc[coverage_rows["eligible_ticker_count"] < 100].iloc[0]["date"]
+            warnings_list.append(f"Eligible universe falls below 100 tickers in at least one rebalance month. First month: {first_low}")
+        if (coverage_rows["count_change_pct"].abs() >= 20).any():
+            examples = ", ".join(coverage_rows.loc[coverage_rows["count_change_pct"].abs() >= 20, "date"].head(5).tolist())
+            warnings_list.append(f"Large eligible-universe drops/spikes detected between rebalance months. Example months: {examples}")
 
     close_table = pivot_price_table(prices, "close")
     open_table = pivot_price_table(prices, "open")
@@ -343,6 +385,9 @@ def run_backtest(
     monthly_performance.to_csv(output_dir / "monthly_performance.csv", index=False)
     monthly_performance[["date", "monthly_return"]].to_csv(output_dir / "monthly_returns.csv", index=False)
     pd.DataFrame([summary]).to_csv(output_dir / "summary.csv", index=False)
+    pd.DataFrame(benchmark_summaries).T.reset_index().rename(columns={"index": "benchmark"}).to_csv(
+        output_dir / "benchmark_summary.csv", index=False
+    )
     pd.DataFrame({"warning": warnings_list}).to_csv(output_dir / "warnings.csv", index=False)
 
     plot_equity_curve(equity_curve, output_dir / "equity_curve.png")
@@ -357,18 +402,24 @@ def run_backtest(
         summary=summary,
         benchmark_summaries=benchmark_summaries,
         warnings_list=warnings_list,
+        dataset_type=dataset_metadata.dataset_type,
+        report_label="Research" if backtest_config.report_as_research else "Backtest",
     )
     (output_dir / "run_config.json").write_text(
         json.dumps(
             {
                 "backtest_config": asdict(backtest_config),
                 "strategy_config": asdict(strategy_config),
+                "dataset_metadata": asdict(dataset_metadata),
+                "validation_summary": validation_summary,
             },
             indent=2,
             default=str,
         ),
         encoding="utf-8",
     )
+    (output_dir / "dataset_metadata.json").write_text(json.dumps(asdict(dataset_metadata), indent=2), encoding="utf-8")
+    (output_dir / "validation_summary.json").write_text(json.dumps(validation_summary, indent=2), encoding="utf-8")
     return output_dir
 
 
@@ -384,6 +435,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--no-download-prices", action="store_true", help="Use only local CSV price data.")
     parser.add_argument("--prices-file", default=None, help="Optional local CSV with OHLCV history.")
     parser.add_argument("--symbols", nargs="*", default=None, help="Optional override universe symbols.")
+    parser.add_argument("--output-dir", default=None, help="Optional explicit output directory.")
+    parser.add_argument("--as-research", action="store_true", help="Label outputs as research if the dataset metadata is non-synthetic.")
     return parser.parse_args()
 
 
@@ -399,9 +452,11 @@ def main() -> None:
         monthly_contribution=args.monthly_contribution,
         universe_symbols=args.symbols,
         output_name=args.output_name,
+        output_dir=args.output_dir,
         download_prices=not args.no_download_prices,
         refresh_cache=args.refresh_cache,
         prices_file=args.prices_file,
+        report_as_research=args.as_research,
     )
     output_dir = run_backtest(backtest_config, strategy_config, path_config)
     print(f"Backtest complete. Outputs written to {output_dir}")

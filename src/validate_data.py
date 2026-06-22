@@ -5,7 +5,8 @@ from pathlib import Path
 
 from .config import PathConfig, StrategyConfig
 from .data_loader import load_fundamentals, load_price_frame, load_universe
-from .validation import validate_backtest_inputs
+from .dataset_metadata import load_dataset_metadata
+from .validation import build_validation_summary, validate_backtest_inputs
 
 
 def parse_args() -> argparse.Namespace:
@@ -25,6 +26,7 @@ def main() -> None:
 
     universe = load_universe(paths.universe_file)
     fundamentals = load_fundamentals(paths.fundamentals_file)
+    dataset_metadata = load_dataset_metadata(paths.dataset_metadata_file, universe["symbol"].astype(str).tolist())
     prices = load_price_frame(
         paths=paths,
         symbols=universe["symbol"].tolist() + list(strategy.benchmark_symbols.values()),
@@ -41,7 +43,24 @@ def main() -> None:
         end_date=args.end_date,
         benchmark_symbols=strategy.benchmark_symbols,
     )
+    validation_summary = build_validation_summary(
+        universe=universe,
+        prices=prices,
+        benchmark_symbols=strategy.benchmark_symbols,
+        start_date=args.start_date,
+        end_date=args.end_date,
+    )
     print("Validation passed.")
+    print(f"Dataset type: {dataset_metadata.dataset_type}")
+    print(f"Universe mode: {dataset_metadata.universe_mode}")
+    print(f"Survivorship bias status: {dataset_metadata.survivorship_bias_status}")
+    print(f"Ticker coverage: {validation_summary['ticker_coverage']['coverage_pct']:.2f}%")
+    print(f"Missing data percentage: {validation_summary['missing_data_percentage']:.4f}%")
+    print(f"Rebalance-day open availability: {validation_summary['rebalance_day_open_availability_pct']:.4f}%")
+    monthly_coverage = validation_summary.get("eligible_ticker_count_by_rebalance_month", [])
+    if monthly_coverage:
+        counts = [row["eligible_ticker_count"] for row in monthly_coverage]
+        print(f"Eligible tickers by rebalance month: min={min(counts)}, max={max(counts)}")
     if warnings:
         print("Warnings:")
         for warning in warnings:

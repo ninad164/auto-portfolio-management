@@ -6,8 +6,10 @@ from pathlib import Path
 from typing import Dict, Iterable, List, Optional
 
 import pandas as pd
+import numpy as np
 
 from .config import PathConfig, StrategyConfig
+from .universe_history import get_universe_on_date, load_universe_history
 from .validation import ValidationError, validate_fundamentals_frame, validate_prices_frame, validate_universe_frame
 
 
@@ -26,7 +28,7 @@ FUNDAMENTAL_COLUMNS = [
     "earnings_sentiment_score",
     "news_risk_score",
 ]
-UNIVERSE_COLUMNS = ["symbol", "sector", "start_date", "end_date"]
+UNIVERSE_COLUMNS = ["ticker", "company_name", "start_date", "end_date", "source", "notes", "sector", "symbol"]
 
 
 def normalize_symbol(symbol: str) -> str:
@@ -48,28 +50,7 @@ def ensure_directories(paths: PathConfig) -> None:
 
 
 def load_universe(path: Path) -> pd.DataFrame:
-    if not path.exists():
-        raise FileNotFoundError(
-            f"Universe file not found: {path}. Populate data/processed/universe.csv before running the backtest."
-        )
-
-    universe = pd.read_csv(path)
-    universe = universe.copy()
-    if "sector" not in universe.columns:
-        universe["sector"] = "Unknown"
-    if "start_date" not in universe.columns:
-        universe["start_date"] = pd.Timestamp("1900-01-01")
-        warnings.warn(
-            "Universe file has no start_date column. A static universe introduces survivorship bias.",
-            stacklevel=2,
-        )
-    if "end_date" not in universe.columns:
-        universe["end_date"] = pd.Timestamp("2100-01-01")
-
-    universe["symbol"] = universe["symbol"].map(normalize_symbol)
-    universe["start_date"] = pd.to_datetime(universe["start_date"])
-    universe["end_date"] = pd.to_datetime(universe["end_date"])
-    universe = universe[UNIVERSE_COLUMNS]
+    universe = load_universe_history(path)
     validate_universe_frame(universe)
     return universe
 
@@ -77,8 +58,7 @@ def load_universe(path: Path) -> pd.DataFrame:
 def get_universe_as_of(universe: pd.DataFrame, as_of_date: pd.Timestamp) -> pd.DataFrame:
     if universe.empty:
         return universe.copy()
-    mask = (universe["start_date"] <= as_of_date) & (universe["end_date"] >= as_of_date)
-    return universe.loc[mask].drop_duplicates(subset=["symbol"]).reset_index(drop=True)
+    return get_universe_on_date(universe, as_of_date).drop_duplicates(subset=["symbol"]).reset_index(drop=True)
 
 
 def load_fundamentals(path: Path) -> pd.DataFrame:
@@ -148,35 +128,71 @@ class YFinancePriceSource:
         start = pd.Timestamp(start_date)
         end = pd.Timestamp(end_date) + pd.Timedelta(days=5)
 
+        symbols_to_download: List[str] = []
         for raw_symbol in sorted(set(symbols)):
             symbol = normalize_symbol(raw_symbol) if not raw_symbol.startswith("^") else raw_symbol
             cache_file = self.cache_dir / f"{symbol.replace('^', '_')}.csv"
             if cache_file.exists() and not refresh:
                 history = pd.read_csv(cache_file, parse_dates=["date"])
+                history["symbol"] = symbol
+                all_frames.append(history[PRICE_COLUMNS].copy())
             else:
+                symbols_to_download.append(symbol)
+
+        batch_size = 40
+        for batch_start in range(0, len(symbols_to_download), batch_size):
+            batch_symbols = symbols_to_download[batch_start : batch_start + batch_size]
+            try:
+                batch_history = yf.download(
+                    tickers=batch_symbols,
+                    start=start,
+                    end=end,
+                    auto_adjust=False,
+                    actions=False,
+                    progress=False,
+                    group_by="ticker",
+                    threads=True,
+                )
+            except Exception as exc:  # pragma: no cover - network/runtime behavior
+                warnings.warn(
+                    f"Batch download failed for {batch_symbols[0]}..{batch_symbols[-1]} ({exc}). Falling back to single-symbol downloads.",
+                    stacklevel=2,
+                )
+                batch_history = pd.DataFrame()
+
+            if isinstance(batch_history.columns, pd.MultiIndex) and not batch_history.empty:
+                for symbol in batch_symbols:
+                    if symbol not in batch_history.columns.get_level_values(0):
+                        warnings.warn(f"No price history returned for {symbol}.", stacklevel=2)
+                        continue
+                    symbol_history = batch_history[symbol].dropna(how="all")
+                    if symbol_history.empty:
+                        warnings.warn(f"No price history returned for {symbol}.", stacklevel=2)
+                        continue
+                    history = _format_yfinance_history(symbol_history.reset_index(), symbol)
+                    cache_file = self.cache_dir / f"{symbol.replace('^', '_')}.csv"
+                    history.to_csv(cache_file, index=False)
+                    all_frames.append(history.copy())
+                continue
+
+            if not batch_history.empty and len(batch_symbols) == 1:
+                symbol = batch_symbols[0]
+                history = _format_yfinance_history(batch_history.reset_index(), symbol)
+                cache_file = self.cache_dir / f"{symbol.replace('^', '_')}.csv"
+                history.to_csv(cache_file, index=False)
+                all_frames.append(history.copy())
+                continue
+
+            for symbol in batch_symbols:
                 ticker = yf.Ticker(symbol)
                 history = ticker.history(start=start, end=end, auto_adjust=False)
                 if history.empty:
                     warnings.warn(f"No price history returned for {symbol}.", stacklevel=2)
                     continue
-
-                history = history.reset_index().rename(
-                    columns={
-                        "Date": "date",
-                        "Open": "open",
-                        "High": "high",
-                        "Low": "low",
-                        "Close": "close",
-                        "Adj Close": "adj_close",
-                        "Volume": "volume",
-                    }
-                )
-                history["symbol"] = symbol
-                history = history[PRICE_COLUMNS]
-                history.to_csv(cache_file, index=False)
-
-            history["symbol"] = symbol
-            all_frames.append(history[PRICE_COLUMNS].copy())
+                formatted = _format_yfinance_history(history.reset_index(), symbol)
+                cache_file = self.cache_dir / f"{symbol.replace('^', '_')}.csv"
+                formatted.to_csv(cache_file, index=False)
+                all_frames.append(formatted.copy())
 
         if not all_frames:
             return pd.DataFrame(columns=PRICE_COLUMNS)
@@ -187,6 +203,28 @@ class YFinancePriceSource:
         for column in numeric_columns:
             prices[column] = pd.to_numeric(prices[column], errors="coerce")
         return prices.sort_values(["symbol", "date"]).reset_index(drop=True)
+
+
+def _format_yfinance_history(history: pd.DataFrame, symbol: str) -> pd.DataFrame:
+    history = history.rename(
+        columns={
+            "Date": "date",
+            "Open": "open",
+            "High": "high",
+            "Low": "low",
+            "Close": "close",
+            "Adj Close": "adj_close",
+            "Volume": "volume",
+        }
+    )
+    history["symbol"] = symbol
+    history = history[PRICE_COLUMNS].copy()
+    history["date"] = pd.to_datetime(history["date"]).dt.normalize()
+    numeric_columns = ["open", "high", "low", "close", "adj_close", "volume"]
+    for column in numeric_columns:
+        history[column] = pd.to_numeric(history[column], errors="coerce")
+    history = history.replace([np.inf, -np.inf], pd.NA).dropna(subset=["date", "open", "high", "low", "close", "adj_close", "volume"])
+    return history.sort_values("date").reset_index(drop=True)
 
 
 def load_price_frame(
@@ -249,7 +287,8 @@ def build_symbol_list(
     if override_symbols:
         tickers = [normalize_symbol(symbol) for symbol in override_symbols]
     else:
-        tickers = universe["symbol"].dropna().astype(str).tolist()
+        source_column = "symbol" if "symbol" in universe.columns else "ticker"
+        tickers = universe[source_column].dropna().astype(str).tolist()
     tickers.extend(benchmark_symbols.values())
     return sorted(set(tickers))
 
