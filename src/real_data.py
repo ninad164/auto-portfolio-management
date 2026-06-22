@@ -1,14 +1,14 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import List
+from typing import List, Optional
 import re
 import urllib.request
 
 import pandas as pd
 
 from .data_loader import normalize_symbol
-from .dataset_metadata import create_dataset_metadata, write_dataset_metadata
+from .dataset_metadata import create_dataset_metadata, infer_survivorship_bias_status, infer_universe_source_quality, write_dataset_metadata
 
 
 NIFTY_500_WIKIPEDIA_URL = "https://en.wikipedia.org/wiki/NIFTY_500"
@@ -73,8 +73,8 @@ def write_downloaded_dataset_metadata(
     universe_source: str,
     price_source: str,
     notes: List[str],
-    universe_start_date: str | None = None,
-    universe_end_date: str | None = None,
+    universe_start_date: Optional[str] = None,
+    universe_end_date: Optional[str] = None,
 ) -> None:
     write_dataset_metadata(
         metadata_path,
@@ -85,8 +85,13 @@ def write_downloaded_dataset_metadata(
             fundamentals_source="manual_or_optional_for_price_only_strategy",
             universe_mode="current_snapshot_only",
             universe_snapshot_count=1,
+            universe_snapshot_dates=[universe_start_date] if universe_start_date else [],
+            universe_snapshot_min_date=universe_start_date,
+            universe_snapshot_max_date=universe_start_date,
             universe_snapshot_frequency="current_snapshot_only",
-            survivorship_bias_status="high",
+            universe_source_quality=infer_universe_source_quality(["manual"]),
+            universe_source_types=["manual"],
+            survivorship_bias_status=infer_survivorship_bias_status("current_snapshot_only", "current_snapshot_only"),
             universe_start_date=universe_start_date,
             universe_end_date=universe_end_date,
             notes=notes,

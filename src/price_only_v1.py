@@ -4,7 +4,7 @@ import argparse
 import json
 from dataclasses import asdict
 from pathlib import Path
-from typing import Dict, List
+from typing import Dict, List, Tuple
 
 import pandas as pd
 
@@ -98,7 +98,7 @@ def build_price_only_snapshot_with_diagnostics(
     fundamentals: pd.DataFrame,
     benchmark_symbol: str,
     config: StrategyConfig,
-) -> tuple[pd.DataFrame, pd.DataFrame]:
+) -> Tuple[pd.DataFrame, pd.DataFrame]:
     empty = pd.DataFrame(columns=PRICE_ONLY_COLUMNS)
     empty_rejected = pd.DataFrame(columns=["date", "symbol", "company_name", "sector", "rejection_reason"])
     close_table = pivot_price_table(prices, "adj_close")
@@ -175,16 +175,20 @@ def run_price_only_v1(backtest_config: BacktestConfig, strategy_config: Strategy
     ensure_directories(path_config)
     if backtest_config.output_name is None and backtest_config.output_dir is None:
         backtest_config = BacktestConfig(**{**asdict(backtest_config), "output_name": "price_only_v1"})
-    output_dir = build_output_directory(path_config, backtest_config)
 
     warnings_list: List[str] = []
     universe = load_universe(path_config.universe_file)
     dataset_metadata = load_dataset_metadata(path_config.dataset_metadata_file, universe["symbol"].astype(str).tolist())
     ensure_research_dataset(dataset_metadata, backtest_config.report_as_research)
+    if backtest_config.output_dir is None and dataset_metadata.universe_mode != "current_snapshot_only":
+        backtest_config = BacktestConfig(**{**asdict(backtest_config), "output_dir": str(path_config.reports_dir / "price_only_v1_survivorship_reduced")})
+    output_dir = build_output_directory(path_config, backtest_config)
     if dataset_metadata.universe_mode == "current_snapshot_only":
         warnings_list.append(
             "Universe mode is current_snapshot_only. Results remain exposed to survivorship bias and must not be described as survivorship-bias-reduced."
         )
+    if dataset_metadata.universe_snapshot_min_date and pd.Timestamp(backtest_config.start_date) < pd.Timestamp(dataset_metadata.universe_snapshot_min_date):
+        warnings_list.append("Backtest before first historical universe snapshot is not point-in-time reliable.")
     try:
         fundamentals = (
             load_fundamentals(path_config.fundamentals_file)

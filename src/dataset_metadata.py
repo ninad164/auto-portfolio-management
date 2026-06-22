@@ -4,7 +4,7 @@ import json
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import List, Optional
+from typing import List, Optional, Sequence
 
 from .validation import ValidationError
 
@@ -41,7 +41,12 @@ class DatasetMetadata:
     fundamentals_source: str
     universe_mode: str = "unknown"
     universe_snapshot_count: int = 0
+    universe_snapshot_dates: List[str] = field(default_factory=list)
+    universe_snapshot_min_date: Optional[str] = None
+    universe_snapshot_max_date: Optional[str] = None
     universe_snapshot_frequency: str = "unknown"
+    universe_source_quality: str = "unknown"
+    universe_source_types: List[str] = field(default_factory=list)
     survivorship_bias_status: str = "unknown"
     universe_start_date: Optional[str] = None
     universe_end_date: Optional[str] = None
@@ -55,7 +60,12 @@ def create_dataset_metadata(
     fundamentals_source: str,
     universe_mode: str = "unknown",
     universe_snapshot_count: int = 0,
+    universe_snapshot_dates: Optional[List[str]] = None,
+    universe_snapshot_min_date: Optional[str] = None,
+    universe_snapshot_max_date: Optional[str] = None,
     universe_snapshot_frequency: str = "unknown",
+    universe_source_quality: str = "unknown",
+    universe_source_types: Optional[List[str]] = None,
     survivorship_bias_status: str = "unknown",
     universe_start_date: Optional[str] = None,
     universe_end_date: Optional[str] = None,
@@ -71,7 +81,12 @@ def create_dataset_metadata(
         fundamentals_source=fundamentals_source,
         universe_mode=universe_mode,
         universe_snapshot_count=universe_snapshot_count,
+        universe_snapshot_dates=universe_snapshot_dates or [],
+        universe_snapshot_min_date=universe_snapshot_min_date,
+        universe_snapshot_max_date=universe_snapshot_max_date,
         universe_snapshot_frequency=universe_snapshot_frequency,
+        universe_source_quality=universe_source_quality,
+        universe_source_types=universe_source_types or [],
         survivorship_bias_status=survivorship_bias_status,
         universe_start_date=universe_start_date,
         universe_end_date=universe_end_date,
@@ -95,7 +110,12 @@ def load_dataset_metadata(path: Path, fallback_symbols: Optional[List[str]] = No
             fundamentals_source=payload["fundamentals_source"],
             universe_mode=payload.get("universe_mode", "unknown"),
             universe_snapshot_count=int(payload.get("universe_snapshot_count", 0)),
+            universe_snapshot_dates=list(payload.get("universe_snapshot_dates", [])),
+            universe_snapshot_min_date=payload.get("universe_snapshot_min_date"),
+            universe_snapshot_max_date=payload.get("universe_snapshot_max_date"),
             universe_snapshot_frequency=payload.get("universe_snapshot_frequency", "unknown"),
+            universe_source_quality=payload.get("universe_source_quality", "unknown"),
+            universe_source_types=list(payload.get("universe_source_types", [])),
             survivorship_bias_status=payload.get("survivorship_bias_status", "unknown"),
             universe_start_date=payload.get("universe_start_date"),
             universe_end_date=payload.get("universe_end_date"),
@@ -115,7 +135,12 @@ def load_dataset_metadata(path: Path, fallback_symbols: Optional[List[str]] = No
         fundamentals_source="inferred_without_metadata_file",
         universe_mode="unknown",
         universe_snapshot_count=0,
+        universe_snapshot_dates=[],
+        universe_snapshot_min_date=None,
+        universe_snapshot_max_date=None,
         universe_snapshot_frequency="unknown",
+        universe_source_quality="unknown",
+        universe_source_types=[],
         survivorship_bias_status="unknown",
         notes=[
             "dataset_metadata.json was missing, so dataset_type was inferred from the current universe symbols.",
@@ -133,3 +158,28 @@ def ensure_research_dataset(metadata: DatasetMetadata, report_as_research: bool)
         raise ValidationError(
             "Synthetic datasets cannot be labeled as research. Re-run without --as-research or switch to downloaded/manual data."
         )
+
+
+def infer_survivorship_bias_status(universe_mode: str, universe_snapshot_frequency: str) -> str:
+    if universe_mode == "current_snapshot_only":
+        return "high"
+    if universe_snapshot_frequency == "annual_snapshots":
+        return "medium"
+    if universe_snapshot_frequency == "quarterly_snapshots":
+        return "medium_low"
+    if universe_snapshot_frequency in {"monthly_snapshots", "exact_point_in_time"}:
+        return "low"
+    return "unknown"
+
+
+def infer_universe_source_quality(source_types: Sequence[str]) -> str:
+    normalized = {str(value).strip() for value in source_types if str(value).strip()}
+    if not normalized:
+        return "unknown"
+    if normalized.issubset({"official_nse", "official_niftyindices"}):
+        return "high"
+    if normalized.issubset({"official_nse", "official_niftyindices", "broker_archive", "data_vendor"}):
+        return "medium"
+    if "manual" in normalized or "unknown" in normalized:
+        return "low"
+    return "unknown"

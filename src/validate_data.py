@@ -53,6 +53,7 @@ def main() -> None:
     print("Validation passed.")
     print(f"Dataset type: {dataset_metadata.dataset_type}")
     print(f"Universe mode: {dataset_metadata.universe_mode}")
+    print(f"Universe source quality: {dataset_metadata.universe_source_quality}")
     print(f"Survivorship bias status: {dataset_metadata.survivorship_bias_status}")
     print(f"Ticker coverage: {validation_summary['ticker_coverage']['coverage_pct']:.2f}%")
     print(f"Missing data percentage: {validation_summary['missing_data_percentage']:.4f}%")

@@ -88,3 +88,24 @@ def test_build_universe_history_from_snapshots_infers_intervals(tmp_path: Path):
     assert bbb["end_date"] == "2020-12-31"
     assert ccc["start_date"] == "2021-01-01"
     assert metadata_fields["universe_mode"] == "annual_snapshots"
+
+
+def test_build_universe_history_handles_ticker_reappearing(tmp_path: Path):
+    snapshots_dir = tmp_path / "snapshots"
+    snapshots_dir.mkdir()
+    (snapshots_dir / "sources_manifest.csv").write_text(
+        "snapshot_date,filename,source_url,source_name,downloaded_date,source_type,notes\n"
+        "2020-01-01,nifty500_2020-01-01.csv,,,2026-06-22,manual,\n"
+        "2021-01-01,nifty500_2021-01-01.csv,,,2026-06-22,manual,\n"
+        "2022-01-01,nifty500_2022-01-01.csv,,,2026-06-22,manual,\n",
+        encoding="utf-8",
+    )
+    pd.DataFrame({"ticker": ["AAA.NS"], "company_name": ["AAA"]}).to_csv(snapshots_dir / "nifty500_2020-01-01.csv", index=False)
+    pd.DataFrame({"ticker": [], "company_name": []}).to_csv(snapshots_dir / "nifty500_2021-01-01.csv", index=False)
+    pd.DataFrame({"ticker": ["AAA.NS"], "company_name": ["AAA"]}).to_csv(snapshots_dir / "nifty500_2022-01-01.csv", index=False)
+
+    universe, _ = build_universe_history_from_snapshots(snapshots_dir)
+    aaa_rows = universe.loc[universe["ticker"] == "AAA.NS"].reset_index(drop=True)
+    assert len(aaa_rows) == 2
+    assert aaa_rows.loc[0, "end_date"] == "2020-12-31"
+    assert aaa_rows.loc[1, "start_date"] == "2022-01-01"

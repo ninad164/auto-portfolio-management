@@ -101,6 +101,11 @@ Each snapshot file should contain:
 ticker,company_name
 ```
 
+The importer also maintains:
+
+- `data/universe_snapshots/sources_manifest.csv`
+  Tracks snapshot date, filename, source URL, source name, downloaded date, source type, and notes
+
 ## Main Commands
 
 Generate demo data:
@@ -125,6 +130,12 @@ Build historical universe intervals from dated snapshots:
 
 ```bash
 python -m src.build_universe_history
+```
+
+Import manually downloaded snapshot files:
+
+```bash
+python -m src.import_universe_snapshots --input-dir raw_snapshots/ --source-type official_niftyindices
 ```
 
 Download price history for the existing universe file:
@@ -182,6 +193,65 @@ Important:
 - `current_snapshot_only` is still useful for pipeline validation and exploratory research, but it is not survivorship-bias-reduced.
 - Only historical snapshots should be used to argue that survivorship bias has been reduced.
 
+## How To Reduce Survivorship Bias
+
+1. Download real dated NIFTY 500 constituent snapshots manually from reliable sources.
+2. Put the raw files in a staging folder such as `raw_snapshots/`.
+3. Import them with:
+
+```bash
+python -m src.import_universe_snapshots --input-dir raw_snapshots/ --source-type official_niftyindices --source-name "Nifty Indices"
+```
+
+4. This normalizes each file to:
+
+```text
+ticker,company_name
+```
+
+and saves it as:
+
+```text
+data/universe_snapshots/nifty500_YYYY-MM-DD.csv
+```
+
+5. Build interval-based universe history:
+
+```bash
+python -m src.build_universe_history --snapshots-dir data/universe_snapshots --output data/processed/universe.csv
+```
+
+6. Re-run validation and the backtest:
+
+```bash
+python -m src.validate_data --start-date 2007-09-17 --end-date 2025-12-31 --no-download
+python -m src.price_only_v1 --start-date 2007-09-17 --end-date 2025-12-31 --initial-capital 500000 --monthly-contribution 20000 --min-market-cap 0 --ignore-fundamentals-file --no-download-prices --as-research
+```
+
+Accepted raw snapshot formats:
+
+- `.csv`
+- `.xlsx`
+- `.xls`
+- `.zip` containing one supported snapshot file
+
+Source-type values in the manifest:
+
+- `official_nse`
+- `official_niftyindices`
+- `broker_archive`
+- `data_vendor`
+- `manual`
+- `unknown`
+
+Interpretation:
+
+- `survivorship_bias_status=high`: current snapshot only
+- `survivorship_bias_status=medium`: annual snapshots
+- `survivorship_bias_status=medium_low`: quarterly snapshots
+- `survivorship_bias_status=low`: monthly snapshots or better
+- `universe_source_quality` reflects source provenance, not time granularity by itself
+
 ## Universe Modes
 
 - `synthetic`: demo-only universe for pipeline validation
@@ -211,9 +281,10 @@ Important:
 ## Snapshot Workflow
 
 1. Add dated snapshot CSV files to `data/universe_snapshots/`.
-2. Run `python -m src.build_universe_history`.
-3. Validate inputs with `python -m src.validate_data --start-date YYYY-MM-DD --end-date YYYY-MM-DD --no-download`.
-4. Run the backtest with `python -m src.price_only_v1 ...`.
+2. Or import raw snapshot files with `python -m src.import_universe_snapshots --input-dir raw_snapshots/ --source-type ...`.
+3. Run `python -m src.build_universe_history`.
+4. Validate inputs with `python -m src.validate_data --start-date YYYY-MM-DD --end-date YYYY-MM-DD --no-download`.
+5. Run the backtest with `python -m src.price_only_v1 ...`.
 
 Interpretation notes:
 
